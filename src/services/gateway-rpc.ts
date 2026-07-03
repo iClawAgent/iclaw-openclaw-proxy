@@ -24,7 +24,7 @@ const CONFIG_PATH = process.env.OPENCLAW_CONFIG_PATH ?? `${STATE_DIR}/openclaw.j
  * Passes both OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH so the CLI
  * sees the correct state root even if $HOME drifts (belt-and-suspenders).
  */
-function openclawExecEnv(): NodeJS.ProcessEnv {
+export function openclawExecEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     OPENCLAW_STATE_DIR: STATE_DIR,
@@ -237,7 +237,7 @@ export async function removeSkillFromWorkspace(
 // Skills — Gateway RPC helpers (Path C)
 // ---------------------------------------------------------------------------
 
-function buildGatewayBaseArgs(timeoutMs: number): string[] {
+export function buildGatewayBaseArgs(timeoutMs: number): string[] {
   const wsUrl = `ws://127.0.0.1:${GATEWAY_PORT}`;
   const token =
     readGatewayTokenFromConfig() || process.env.OPENCLAW_GATEWAY_TOKEN;
