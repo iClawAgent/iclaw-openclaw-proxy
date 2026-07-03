@@ -48,11 +48,42 @@ import {
   PAIRING_SETUP_CODE_TTL_MS,
 } from "../services/pairing.js";
 
-const NODE_LIST_STDOUT = JSON.stringify({
-  nodes: [
-    { id: "cli-identity-abc", clientMode: "cli", label: "sidecar-cli" },
-    { id: "node-device-1", clientMode: "node", label: "iPhone", connectedAt: "2026-07-02T00:00:00Z" },
-    { id: "node-device-2", clientMode: "node", label: "Pixel" },
+// Mirrors the LIVE gateway device.pair.list shape (verified on a real
+// instance, 2026-07-03): `{ pending, paired }` wrapper, `deviceId` identity,
+// `displayName` label — NOT the PoC-era `id`/`label`/`connectedAt` keys.
+// Unlike node.list, the paired list INCLUDES the sidecar's own
+// `clientMode === "cli"` identity, so the cli filter/guard is exercised
+// against a shape that actually occurs in production.
+const DEVICE_PAIR_LIST_STDOUT = JSON.stringify({
+  pending: [],
+  paired: [
+    {
+      deviceId: "cli-identity-abc",
+      clientMode: "cli",
+      clientId: "cli",
+      platform: "linux",
+      role: "operator",
+      scopes: ["operator.admin", "operator.pairing"],
+      lastSeenAtMs: 1783063911886,
+    },
+    {
+      deviceId: "node-device-1",
+      clientMode: "node",
+      displayName: "iPhone",
+      platform: "ios",
+      role: "node",
+      lastSeenAtMs: 1782918734516,
+    },
+    {
+      deviceId: "node-device-2",
+      clientMode: "node",
+      displayName: "Pixel",
+      platform: "android",
+      role: "node",
+      lastSeenAtMs: 1782918734516,
+    },
+    // Malformed entry with no usable id — must never surface in results.
+    { clientMode: "node", displayName: "ghost-no-id" },
   ],
 });
 
@@ -129,25 +160,37 @@ describe("pairing.ts — sidecar mobile-pairing service", () => {
   // ── listDevices ─────────────────────────────────────────────────────────
 
   describe("listDevices", () => {
-    it("filters out the clientMode==='cli' identity from the returned device list", async () => {
-      mockExecFileAsync.mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" });
+    it("maps live deviceId/displayName fields, filters the clientMode==='cli' identity, and drops id-less entries", async () => {
+      mockExecFileAsync.mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" });
 
       const devices = await listDevices();
       expect(devices).toEqual([
-        { id: "node-device-1", label: "iPhone", connectedAt: "2026-07-02T00:00:00Z" },
+        { id: "node-device-1", label: "iPhone", connectedAt: undefined },
         { id: "node-device-2", label: "Pixel", connectedAt: undefined },
       ]);
       expect(devices.some((d) => d.id === "cli-identity-abc")).toBe(false);
     });
 
+    it("still accepts the PoC-era id/label entry shape as a fallback", async () => {
+      mockExecFileAsync.mockResolvedValueOnce({
+        stdout: JSON.stringify({
+          nodes: [{ id: "legacy-device", clientMode: "node", label: "Legacy" }],
+        }),
+        stderr: "",
+      });
+
+      const devices = await listDevices();
+      expect(devices).toEqual([{ id: "legacy-device", label: "Legacy", connectedAt: undefined }]);
+    });
+
     it("calls the reused buildGatewayBaseArgs() helper (never re-derives the gateway token)", async () => {
-      mockExecFileAsync.mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" });
+      mockExecFileAsync.mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" });
 
       await listDevices();
       expect(mockBuildGatewayBaseArgs).toHaveBeenCalledWith(35_000);
       expect(mockExecFileAsync).toHaveBeenCalledWith(
         "openclaw",
-        expect.arrayContaining(["gateway", "call", "node.list"]),
+        expect.arrayContaining(["gateway", "call", "device.pair.list"]),
         expect.any(Object),
       );
     });
@@ -172,7 +215,7 @@ describe("pairing.ts — sidecar mobile-pairing service", () => {
 
   describe("revokeDevice", () => {
     it("refuses to remove the clientMode==='cli' device identity", async () => {
-      mockExecFileAsync.mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" });
+      mockExecFileAsync.mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" });
 
       try {
         await revokeDevice("cli-identity-abc");
@@ -186,21 +229,23 @@ describe("pairing.ts — sidecar mobile-pairing service", () => {
 
     it("removes a node-mode device via device.pair.remove", async () => {
       mockExecFileAsync
-        .mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" })
+        .mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" })
         .mockResolvedValueOnce({ stdout: "{}", stderr: "" });
 
       await revokeDevice("node-device-1");
 
       expect(mockExecFileAsync).toHaveBeenCalledTimes(2);
       const [, revokeArgs] = mockExecFileAsync.mock.calls[1];
+      // Live-gateway-verified (2026-07-03): device.pair.remove requires the
+      // `deviceId` param name; `id`/`nodeId` are schema-rejected.
       expect(revokeArgs).toEqual(
-        expect.arrayContaining(["gateway", "call", "device.pair.remove", "--params", JSON.stringify({ id: "node-device-1" })]),
+        expect.arrayContaining(["gateway", "call", "device.pair.remove", "--params", JSON.stringify({ deviceId: "node-device-1" })]),
       );
     });
 
     it("maps a scope-missing gateway error to revoke_scope_missing (AC-6.4)", async () => {
       mockExecFileAsync
-        .mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" })
+        .mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" })
         .mockRejectedValueOnce(new Error("forbidden: missing operator.pairing scope"));
 
       try {
@@ -213,7 +258,7 @@ describe("pairing.ts — sidecar mobile-pairing service", () => {
 
     it("maps other device.pair.remove failures to pairing_failed", async () => {
       mockExecFileAsync
-        .mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" })
+        .mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" })
         .mockRejectedValueOnce(new Error("boom"));
 
       try {
@@ -264,7 +309,7 @@ describe("/admin/pairing/* routes — envelope contract", () => {
     const { adminRouter } = await import("../routes/admin.js");
     mockExecFileAsync
       .mockResolvedValueOnce({ stdout: "SOME-BASE64URL-SETUP-CODE-VALUE", stderr: "" }) // qr
-      .mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" }); // node.list baseline
+      .mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" }); // device.pair.list baseline
 
     const res = await adminRouter.request("/admin/pairing/setup-code", {
       method: "POST",
@@ -301,7 +346,7 @@ describe("/admin/pairing/* routes — envelope contract", () => {
 
   it("GET /admin/pairing/devices filters clientMode==='cli' from the response", async () => {
     const { adminRouter } = await import("../routes/admin.js");
-    mockExecFileAsync.mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" });
+    mockExecFileAsync.mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" });
 
     const res = await adminRouter.request("/admin/pairing/devices");
     expect(res.status).toBe(200);
@@ -312,7 +357,7 @@ describe("/admin/pairing/* routes — envelope contract", () => {
 
   it("POST /admin/pairing/revoke returns HTTP 200 { ok: false, code: 'cli_device_protected' } — never removes the CLI identity", async () => {
     const { adminRouter } = await import("../routes/admin.js");
-    mockExecFileAsync.mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" });
+    mockExecFileAsync.mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" });
 
     const res = await adminRouter.request("/admin/pairing/revoke", {
       method: "POST",
@@ -332,7 +377,7 @@ describe("/admin/pairing/* routes — envelope contract", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockExecFileAsync
       .mockResolvedValueOnce({ stdout: "TOP-SECRET-BOOTSTRAP-SETUP-CODE", stderr: "" })
-      .mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" });
+      .mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" });
 
     await adminRouter.request("/admin/pairing/setup-code", {
       method: "POST",
@@ -365,7 +410,7 @@ describe("/admin/pairing/* route-collision invariant", () => {
     const { Hono } = await import("hono");
     const { adminRouter } = await import("../routes/admin.js");
     const { adminAuth } = await import("../middleware/admin-auth.js");
-    mockExecFileAsync.mockResolvedValueOnce({ stdout: NODE_LIST_STDOUT, stderr: "" });
+    mockExecFileAsync.mockResolvedValueOnce({ stdout: DEVICE_PAIR_LIST_STDOUT, stderr: "" });
 
     const mockCatchAll = vi.fn();
     const app = new Hono();
