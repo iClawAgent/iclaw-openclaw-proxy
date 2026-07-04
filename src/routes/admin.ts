@@ -61,6 +61,17 @@ import {
   type GogOauthCompleteRequest,
   type GogDisconnectRequest,
 } from "../services/gog-skill.js";
+import {
+  generateSetupCode,
+  listDevices,
+  revokeDevice,
+  toPairingErrorCode,
+  PAIRING_SETUP_CODE_TTL_MS,
+} from "../services/pairing.js";
+import type {
+  SidecarPairingSetupCodeRequest,
+  SidecarPairingRevokeRequest,
+} from "../contracts.js";
 
 export const adminRouter = new Hono();
 
@@ -723,5 +734,62 @@ adminRouter.post("/admin/skills/bird/setup", async (c) => {
     // Log with redaction; return structured error code, never raw message.
     console.error("[sidecar] bird setup failed:", redactBirdSecrets({ error: err instanceof Error ? err.message : "unknown" }));
     return c.json({ error: "bird_setup_failed" }, 502);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Mobile App Pairing (MAB-0001) — QR / setup-code, device list, revoke.
+//
+// Domain failures respond HTTP 200 with `{ ok: false, code }` so the machine
+// code survives the Zeabur exec relay (parseSidecarExecResponse only treats
+// non-2xx as a failure). Non-2xx stays reserved for transport/programming
+// faults (400 malformed input, 401 bad X-Admin-Token via adminAuth).
+// MANDATORY: never log the setupCode/response body — only the structured code.
+// ---------------------------------------------------------------------------
+
+adminRouter.post("/admin/pairing/setup-code", async (c) => {
+  const { publicWssUrl } = await c.req.json<SidecarPairingSetupCodeRequest>();
+  if (!publicWssUrl) {
+    return c.json({ error: "publicWssUrl is required" }, 400);
+  }
+  try {
+    const setupCode = await generateSetupCode(publicWssUrl);
+    const devices = await listDevices();
+    return c.json({
+      ok: true,
+      setupCode,
+      expiresAt: new Date(Date.now() + PAIRING_SETUP_CODE_TTL_MS).toISOString(),
+      baselineNodeIds: devices.map((d) => d.id),
+    });
+  } catch (err) {
+    const code = toPairingErrorCode(err);
+    console.error("[sidecar] pairing setup-code failed:", code);
+    return c.json({ ok: false, code });
+  }
+});
+
+adminRouter.get("/admin/pairing/devices", async (c) => {
+  try {
+    const devices = await listDevices();
+    return c.json({ ok: true, devices });
+  } catch (err) {
+    const code = toPairingErrorCode(err);
+    console.error("[sidecar] pairing devices list failed:", code);
+    return c.json({ ok: false, code });
+  }
+});
+
+adminRouter.post("/admin/pairing/revoke", async (c) => {
+  const { deviceId } = await c.req.json<SidecarPairingRevokeRequest>();
+  if (!deviceId) {
+    return c.json({ error: "deviceId is required" }, 400);
+  }
+  try {
+    await revokeDevice(deviceId);
+    return c.json({ ok: true });
+  } catch (err) {
+    const code = toPairingErrorCode(err);
+    console.error("[sidecar] pairing revoke failed:", code);
+    return c.json({ ok: false, code });
   }
 });

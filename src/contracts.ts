@@ -133,3 +133,44 @@ export interface GatewayStatusResponse {
   running: boolean;
   pids: number[];
 }
+
+// ---------------------------------------------------------------------------
+// Mobile App Pairing (MAB-0001) — parallel local copy of the shared
+// `packages/shared` Pairing* contracts. Kept in sync manually (submodule
+// isolation rule — this package MUST NOT import @iclawagent/shared).
+// ---------------------------------------------------------------------------
+
+/** Member-visible mobile device identity. The `clientMode === "cli"` sidecar
+ * management identity is filtered out before this is ever returned. */
+export interface PairingDevice {
+  id: string;
+  label?: string;
+  connectedAt?: string;
+}
+
+/** Machine-readable domain error codes tunneled as HTTP 200 envelopes so they survive the exec relay. */
+export type PairingErrorCode =
+  | "setup_code_unsupported"
+  | "cli_device_protected"
+  | "revoke_scope_missing"
+  | "pairing_failed";
+
+export interface SidecarPairingSetupCodeRequest {
+  publicWssUrl: string;
+}
+
+export type SidecarPairingSetupCodeResult =
+  | { ok: true; setupCode: string; expiresAt: string; baselineNodeIds: string[] }
+  | { ok: false; code: PairingErrorCode };
+
+export type SidecarPairingDeviceListResult =
+  | { ok: true; devices: PairingDevice[] }
+  | { ok: false; code: PairingErrorCode };
+
+export interface SidecarPairingRevokeRequest {
+  deviceId: string;
+}
+
+export type SidecarPairingRevokeResult =
+  | { ok: true }
+  | { ok: false; code: PairingErrorCode };
