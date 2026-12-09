@@ -133,7 +133,7 @@ Use the same Backoffice UI or orchestrator upgrade flow with the previous GHCR i
 
 ## Model Registry
 Model names change across OpenClaw versions. Always verify.
-Use `openai-codex/` prefix for Codex OAuth models. Check available models before setting `agents.defaults.model`.
+Codex OAuth models use the canonical `openai/<model>` ref (default: `CODEX_OAUTH_DEFAULT_MODEL` in `src/services/codex-oauth.ts`). The `openai-codex/*` namespace fails with "Unknown model" on OpenClaw 2026.6.x. Check available models before setting `agents.defaults.model`.
 
 ## WebSocket RPC
 
